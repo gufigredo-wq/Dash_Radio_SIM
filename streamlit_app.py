@@ -970,6 +970,10 @@ VIS_TODAS = {**VIS_PADRAO, **VIS_EXTRA}
 if "vis_sel" not in st.session_state:
     _q = st.query_params.get("vis")
     st.session_state["vis_sel"] = [v for v in _q.split(",") if v in VIS_TODAS] if _q else list(VIS_PADRAO)
+if not st.session_state.get("_vis_fv"):          # visualização nova: entra uma vez mesmo para quem já tinha uma escolha salva
+    st.session_state["_vis_fv"] = True
+    if "flashview" not in st.session_state["vis_sel"]:
+        st.session_state["vis_sel"] = list(st.session_state["vis_sel"]) + ["flashview"]
 
 
 def mostra(codigo):
@@ -1916,8 +1920,14 @@ def _rot_mes(m):
 def cartao_flashview(ems):
     """Flashview mensal (uso interno): um minigráfico por emissora com os últimos meses, ao lado do recall trimestral."""
     if FVD.empty:
-        if _ERRO_FV and MODO_DEMO:
-            st.caption(f"Flashview indisponível ({_ERRO_FV}).")
+        with cartao("Flashview mensal · uso interno", "OPM# · 05h–05h"):
+            if FV is None:
+                st.warning("O arquivo **flashview.py** não foi encontrado: ele precisa ficar na mesma pasta do streamlit_app.py. "
+                           "Depois de subir, reinicie o app.")
+            elif _ERRO_FV:
+                st.warning(f"Não consegui carregar o flashview ({_ERRO_FV}).")
+            else:
+                st.info("Ainda não há dados de flashview. Envie a exportação em **⚙ Atualizar dados → Flashview mensal**.")
         return
     meses_all = sorted(FVD["mes"].unique())
     ult_m = pd.Timestamp(meses_all[-1])
