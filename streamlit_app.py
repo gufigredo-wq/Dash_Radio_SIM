@@ -257,6 +257,12 @@ header[data-testid="stHeader"] {{background:transparent; height:0;}}
 .pg-fv em {{font-style:normal; font-size:.64rem; color:{CINZA}; margin-top:3px;}}
 .pg-cl {{display:flex; height:9px; border-radius:5px; overflow:hidden; margin-top:4px;}}
 .pg-cl i {{display:block; height:100%;}}
+.pg-id {{display:grid; grid-template-columns:repeat(auto-fit, minmax(0, 1fr)); gap:5px; align-items:end; height:62px;}}
+.pg-id div {{display:flex; flex-direction:column; justify-content:flex-end; align-items:center; height:100%;}}
+.pg-id span {{font-size:.62rem; color:{TINTA2}; font-variant-numeric:tabular-nums; margin-bottom:2px;}}
+.pg-id i {{display:block; width:100%; border-radius:4px 4px 1px 1px; background:var(--c); min-height:2px;}}
+.pg-id em {{font-style:normal; font-size:.6rem; color:{CINZA}; margin-top:3px; white-space:nowrap;}}
+.pg-nota {{font-weight:400; color:{CINZA};}}
 .pg-cl-l {{display:flex; justify-content:space-between; font-size:.66rem; color:{CINZA}; margin-top:3px;}}
 .rk {{width:100%; border-collapse:collapse; font-size:.8rem; font-variant-numeric:tabular-nums;}}
 .rk th {{text-align:left; font-size:.68rem; text-transform:uppercase; letter-spacing:.5px; color:{TINTA2};
@@ -2053,10 +2059,24 @@ def pagina_programas():
         if k in P_.index:
             pf_ = P_.loc[k]
             pf_ = pf_.iloc[0] if isinstance(pf_, pd.DataFrame) else pf_
-            cl = (f'<div class="pg-h">Classe social dos ouvintes</div><div class="pg-cl">'
+            cl = (f'<div class="pg-h">Classe social</div><div class="pg-cl">'
                   f'<i style="width:{pf_.AB}%; background:{cor}"></i><i style="width:{pf_.C}%; background:color-mix(in srgb, {cor} 55%, {CARTAO})"></i>'
                   f'<i style="width:{pf_.DE}%; background:color-mix(in srgb, {cor} 25%, {CARTAO})"></i></div>'
                   f'<div class="pg-cl-l"><span>AB {pf_.AB:.0f}%</span><span>C {pf_.C:.0f}%</span><span>DE {pf_.DE:.0f}%</span></div>')
+            idade, faixas = list(pf_.get("idade", []) or []), list(pf_.get("faixas", []) or [])
+            if idade and len(idade) == len(faixas):
+                mx_i = max(idade) or 1
+                maior = faixas[int(np.argmax(idade))]
+                cl += (f'<div class="pg-h">Idade <span class="pg-nota">· maior fatia: {maior}</span></div><div class="pg-id">'
+                       + "".join(f'<div><span>{v_:.0f}%</span><i style="height:{v_ / mx_i * 34:.0f}px; '
+                                 f'opacity:{.45 + .55 * v_ / mx_i:.2f}"></i><em>{f_}</em></div>' for v_, f_ in zip(idade, faixas))
+                       + "</div>")
+            masc = pf_.get("masc")
+            if masc is not None and pd.notna(masc):
+                fem = 100 - float(masc)
+                cl += (f'<div class="pg-h">Sexo</div><div class="pg-cl">'
+                       f'<i style="width:{masc}%; background:{cor}"></i><i style="width:{fem}%; background:color-mix(in srgb, {cor} 35%, {CARTAO})"></i></div>'
+                       f'<div class="pg-cl-l"><span>♂ homens {float(masc):.0f}%</span><span>mulheres {fem:.0f}% ♀</span></div>')
         chips = _chip_pos("Oficial " + rot_movel(fim), pos, tot) + _chip_pos("Mês " + _rot_mes(ult_m), pos_m, len(fm)) + dlt
         dias_txt = PG.ROTULO_DIAS.get(r.dias, r.dias.lower())
         nome_d = html_escape(NOME.get(dona, dona))
@@ -2086,8 +2106,8 @@ def pagina_programas():
                       f"{x.pos_m}º" if x.pos_m else "–"] for x in rs.sort_values("ordem").itertuples()],
                     sub="recall trimestral (oficial) e flashview do último mês (uso interno)")
     st.markdown('<div class="rodape">Ranking oficial = recall trimestral do EasyMedia no horário do programa, entre todas as emissoras '
-                'medidas. Flashview = OPM# mensal no mesmo horário (uso interno, mais instável). Classe social = perfil dos ouvintes '
-                'do programa (AB, C, DE).' + (" <b>Números fictícios</b> (grade baseada nas planilhas de Análise dos Programas)."
+                'medidas. Flashview = OPM# mensal no mesmo horário (uso interno, mais instável). Perfil dos ouvintes de cada programa: classe social '
+                '(AB, C, DE), idade e sexo.' + (" <b>Números fictícios</b> (grade baseada nas planilhas de Análise dos Programas)."
                                                 if MODO_DEMO else "") + '</div>', unsafe_allow_html=True)
 
 
