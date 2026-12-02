@@ -23,8 +23,17 @@ for _k, _v in {"theme.base": "light", "theme.primaryColor": "#2a78d6", "theme.ba
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))   # caminhos relativos à pasta do app (Colab e Streamlit Cloud)
 import modelos as M  # noqa: E402
+from streamlit.errors import StreamlitAPIException  # noqa: E402
 import chat  # noqa: E402  (assistente do painel: IA com Gemini ou respostas prontas)
 import banco  # noqa: E402  (banco de dados da empresa, opcional: sem conexão configurada, lê os arquivos de dados/)
+try:                                           # registro de uso (a página "Uso dos painéis" fica no painel de TV)
+    import painel_uso as uso  # noqa: E402  (nome único: "uso" pode existir no servidor)
+except ImportError:
+    uso = None
+try:                                           # flashview mensal (uso interno): sem o arquivo, o painel segue sem o cartão
+    import flashview as FV  # noqa: E402
+except ImportError:
+    FV = None
 
 
 # ============================================================ modo de demonstração
@@ -69,9 +78,9 @@ PERFIS_DEMO = {
 
 
 def usuario_atual():
+    """Usuário autenticado pelo gateway corporativo (cabeçalhos X-Forwarded-*). Fora do Labs, LABS_DEV_USER_EMAIL."""
     if MODO_DEMO:
         return PERFIS_DEMO.get(st.session_state.get("perfil_demo") or "Pode atualizar")
-    """Usuário autenticado pelo gateway corporativo (cabeçalhos X-Forwarded-*). Fora do Labs, LABS_DEV_USER_EMAIL."""
     try:
         cab = dict(st.context.headers)
     except Exception:
@@ -704,6 +713,44 @@ def _cmap(cores):
     return LinearSegmentedColormap.from_list("painel", cores)
 NOME = {e: e for e in TODAS}
 NOME.update({"GFM": "GFM 90.1", "Bahia FM": "Bahia FM"})
+ARQ_FV = os.path.join("dados", "radio_flashview.csv")
+
+
+def _assinatura_fv():
+    if banco.ativo() and not MODO_DEMO:
+        return ("banco",) + tuple(banco.assinatura(["radio_flashview"]))
+    return (os.path.getmtime(ARQ_FV), os.path.getsize(ARQ_FV)) if os.path.exists(ARQ_FV) else ("ficticio",)
+
+
+@st.cache_data(show_spinner=False)
+def carregar_fv(assinatura=None, _movel=None):
+    """Flashview mensal. Banco: tabela radio_flashview (quando existir). Demonstração: o envio feito no painel ou, sem
+    envio, um flashview fictício coerente com os bancos fictícios. Devolve (dados, erro)."""
+    if FV is None:
+        return pd.DataFrame(), "arquivo flashview.py ausente"
+    try:
+        if banco.ativo() and not MODO_DEMO:
+            d = banco.ler("radio_flashview")
+        elif os.path.exists(ARQ_FV):
+            d = pd.read_csv(ARQ_FV)
+        elif MODO_DEMO:
+            d = FV.ficticio(_movel)
+        else:
+            d = pd.DataFrame(columns=FV.COLUNAS)
+        d["mes"] = pd.to_datetime(d["mes"])
+        d["opm"] = pd.to_numeric(d["opm"], errors="coerce")
+        d["amostra_baixa"] = d["amostra_baixa"].astype(str).str.lower().isin(["true", "1"])
+        return d.dropna(subset=["opm"]), None
+    except Exception as ex:
+        return pd.DataFrame(), f"{ex.__class__.__name__}: {str(ex)[:120]}"
+
+
+FVD, _ERRO_FV = carregar_fv(_assinatura_fv(), MOVEL)
+for _e in [x for x in FVD.get("emissora", pd.Series(dtype=str)).unique() if x not in COR]:   # emissoras só do flashview
+    COR[_e] = COR_FIXA.get(_e) or _RESERVA[len([x for x in COR if x not in COR_FIXA]) % len(_RESERVA)]
+    if ESCURO:
+        COR[_e] = _vivo(COR[_e])
+    NOME.setdefault(_e, _e)
 OFICIAL = PAR.get("oficial", {})
 PREV_BI = PAR.get("previsao_bi", {})
 Q = {e: M.fechados(MOVEL, e) for e in EMISSORAS}
@@ -892,28 +939,28 @@ if PAR.get("demo"):
     st.markdown('<div class="demo">🧪 <b>Ambiente de demonstração.</b> Todos os números deste painel são <b>fictícios</b>, gerados '
                 'só para testar e apresentar as funcionalidades. Eles não representam a audiência real e as concorrentes têm nomes '
                 'inventados.</div>', unsafe_allow_html=True)
-if getattr(st, "_plotly_versao", 0) < 2:
-    # (1) no modo escuro, os gráficos usam só as cores do painel (sem o tema claro do Streamlit por cima);
-    # (2) cada gráfico desenhado fica registrado na sessão, com o título do cartão, para o relatório em PDF.
-    # Tudo é lido da sessão de cada pessoa, então uma não afeta a outra.
-    st._plotly_original = getattr(st, "_plotly_original", st.plotly_chart)
+# instalada de novo a cada execução: uma atualização de código sem reiniciar o servidor passa a valer na hora
+# (1) no modo escuro, os gráficos usam só as cores do painel (sem o tema claro do Streamlit por cima);
+# (2) cada gráfico desenhado fica registrado na sessão, com o título do cartão, para o relatório em PDF.
+# Tudo é lido da sessão de cada pessoa, então uma não afeta a outra.
+if not hasattr(st, "_plotly_original"):
+    st._plotly_original = st.plotly_chart
 
-    def _plotly_tema(fig, *a, **k):
-        ss_ = st.session_state
-        if ss_.get("tema_escuro"):
-            k.setdefault("theme", None)
-        chave = str(k.get("key", ""))
-        if chave and not chave.startswith("dlg_") and isinstance(ss_.get("_graf_run"), list):
-            ss_["_graf_run"].append({"chave": chave, "titulo": ss_.get("_card_titulo", ""), "sub": ss_.get("_card_sub", ""),
-                                     "aba": ss_.get("_aba_atual", ""), "fig": fig})
-        return st._plotly_original(fig, *a, **k)
-    st.plotly_chart = _plotly_tema
-    st._plotly_versao = 2
+def _plotly_tema(fig, *a, **k):
+    ss_ = st.session_state
+    if ss_.get("tema_escuro"):
+        k.setdefault("theme", None)
+    chave = str(k.get("key", ""))
+    if chave and not chave.startswith("dlg_") and isinstance(ss_.get("_graf_run"), list):
+        ss_["_graf_run"].append({"chave": chave, "titulo": ss_.get("_card_titulo", ""), "sub": ss_.get("_card_sub", ""),
+                                 "aba": ss_.get("_aba_atual", ""), "fig": fig})
+    return st._plotly_original(fig, *a, **k)
+st.plotly_chart = _plotly_tema
 st.session_state["_graf_run"] = []
 st.session_state["_kpis_run"] = []
 
 # ---- visualizações da tela inicial: as padrão já vêm marcadas; as extras entram pelo rodapé (🧩 Visualizações)
-VIS_PADRAO = {"resumo": "Resumo em frases", "evolucao": "Evolução por período (barras)", "anual": "Média anual", "ranking": "Ranking do período",
+VIS_PADRAO = {"resumo": "Resumo em frases", "evolucao": "Evolução por período (barras)", "anual": "Média anual", "ranking": "Ranking do período", "flashview": "Flashview mensal (uso interno)",
               "curva": "Curva do ano", "calor": "Mapa de calor", "comparativo": "Comparativo em linhas"}
 VIS_EXTRA = {"share": "Share (SHT%) por banco", "alcance": "Alcance (ALCM#) por banco", "tmed": "Tempo médio de audição (TMED#)",
              "yoy": "Variação vs mesmo banco do ano anterior", "posicao": "Posição no ranking ao longo do tempo",
@@ -1127,6 +1174,21 @@ _EFEITOS_JS = r"""
 })();
 """
 
+def _usa(evento, detalhe=""):
+    """Registro de uso (anônimo), na mesma tabela do painel de TV. Nunca atrapalha o painel."""
+    if uso is None:
+        return
+    try:
+        uso.registrar(banco, "radio", getattr(usuario_atual(), "email", None), evento, detalhe, demo=MODO_DEMO)
+    except Exception:
+        pass
+
+
+if not st.session_state.get("_uso_sessao"):
+    st.session_state["_uso_sessao"] = True
+    if banco.ativo() and not MODO_DEMO and uso is not None and not uso.DESLIGADO:
+        uso.criar_tabelas_uma_vez(banco, ["painel_uso"], 5)     # no máximo 5 s e uma vez por servidor
+    _usa("sessao")
 paginas = st.tabs(["Visão geral", "Projeções e cenários", "Demográfico"])
 
 if "nonce" not in st.session_state:
@@ -1846,6 +1908,95 @@ def _dupla(a, b, larg=(1.15, 1)):
     return st.container(), st.container()
 
 
+def _rot_mes(m):
+    m = pd.Timestamp(m)
+    return f"{MESES[m.month - 1]}/{str(m.year)[2:]}"
+
+
+def cartao_flashview(ems):
+    """Flashview mensal (uso interno): um minigráfico por emissora com os últimos meses, ao lado do recall trimestral."""
+    if FVD.empty:
+        if _ERRO_FV and MODO_DEMO:
+            st.caption(f"Flashview indisponível ({_ERRO_FV}).")
+        return
+    meses_all = sorted(FVD["mes"].unique())
+    ult_m = pd.Timestamp(meses_all[-1])
+    caixa = cartao("Flashview mensal · uso interno",
+                   f"OPM# · 05h–05h · último mês: {_rot_mes(ult_m)} · o dado oficial continua sendo o recall trimestral (bancos)")
+    c = caixa.columns([2.2, 2.2, 3])
+    qual = c[0].segmented_control("Emissoras no flashview", ["Top 6 do mês", "Selecionadas acima"], default="Top 6 do mês",
+                                  key="fv_quais", help="Top 6 = as seis maiores do último mês do flashview (GFM 90.1 e Bahia FM "
+                                                       "entram sempre). Selecionadas = as emissoras escolhidas no filtro do topo.") or "Top 6 do mês"
+    n_m = c[1].segmented_control("Meses", ["4", "6", "Ano todo"], default="4", key="fv_meses") or "4"
+    ult = FVD[FVD["mes"] == ult_m].set_index("emissora")["opm"]
+    eh_total = lambda e: str(e).startswith("Total")   # noqa: E731
+    if qual.startswith("Top"):
+        top = [e for e in ult.sort_values(ascending=False).index if not eh_total(e)]
+        lista = top[:6]
+        for e in [x for x in EMISSORAS if x in set(FVD["emissora"])]:
+            if e not in lista:
+                lista = lista[:5] + [e] if len(lista) >= 6 else lista + [e]
+        lista = sorted(lista, key=lambda e: -ult.get(e, 0))
+    else:
+        lista = [e for e in ems if e in set(FVD["emissora"])]
+    if not lista:
+        caixa.info("Nenhuma das emissoras selecionadas aparece no flashview.")
+        return
+    meses = [pd.Timestamp(m) for m in meses_all if pd.Timestamp(m).year == ult_m.year] if n_m == "Ano todo" else \
+        [pd.Timestamp(m) for m in meses_all][-int(n_m):]
+    rot = [_rot_mes(m) for m in meses]
+    from plotly.subplots import make_subplots
+    ncol = min(6, len(lista))
+    nlin = -(-len(lista) // ncol)
+    titulos = []
+    for e in lista:
+        s = FVD[FVD["emissora"] == e].set_index("mes")["opm"]
+        v1, v0 = s.get(meses[-1]), (s.get(meses[-2]) if len(meses) > 1 else None)
+        dlt = ""
+        if v1 is not None and v0 is not None and pd.notna(v1) and pd.notna(v0):
+            cor_d = SOBE if v1 >= v0 else DESCE
+            dlt = f"<br><span style='font-size:10px;color:{cor_d}'>{'▲' if v1 >= v0 else '▼'} {br(abs(v1 - v0))} vs {_rot_mes(meses[-2])}</span>"
+        pos = (list(ult.drop([x for x in ult.index if eh_total(x)]).sort_values(ascending=False).index).index(e) + 1
+               if e in ult.index and not eh_total(e) else None)
+        titulos.append(f"<b>{NOME.get(e, e)}</b>" + (f" <span style='color:{CINZA}'>· {pos}º</span>" if pos else "") + dlt)
+    fig = make_subplots(rows=nlin, cols=ncol, subplot_titles=titulos, horizontal_spacing=.035, vertical_spacing=.2 if nlin > 1 else .1)
+    for k, e in enumerate(lista):
+        r_, c_ = k // ncol + 1, k % ncol + 1
+        g = FVD[FVD["emissora"] == e].set_index("mes")
+        v = [g["opm"].get(m, np.nan) for m in meses]
+        bx = [bool(g["amostra_baixa"].get(m, False)) for m in meses]
+        mov = MOVEL[MOVEL["emissora"] == e].set_index("fim")["opm"]
+        rec = [mov.get(m, np.nan) for m in meses]
+        topo = np.nanmax(v + rec + [1]) * 1.25
+        fig.add_bar(x=rot, y=[0 if pd.isna(x) else x for x in v], row=r_, col=c_, showlegend=False,
+                    marker=dict(color=COR.get(e, CINZA), line=dict(width=0),
+                                pattern=dict(shape=["/" if b else "" for b in bx], fgcolor=HACHURA, fgopacity=.6, size=5, solidity=.35)),
+                    text=["" if pd.isna(x) else ("#" if b else "") + br(x) for x, b in zip(v, bx)], textposition="inside",
+                    insidetextanchor="start", textangle=0, constraintext="none",
+                    textfont=dict(size=9.5, color=COR_TEXTO.get(e, "#ffffff")), cliponaxis=False,
+                    customdata=[("sem dado (NA)" if pd.isna(x) else ("amostra pequena (#)" if b else "")) for x, b in zip(v, bx)],
+                    hovertemplate=f"<b>{NOME.get(e, e)}</b> · %{{x}}<br>flashview: %{{y:,.0f}} OPM %{{customdata}}<extra></extra>")
+        if any(pd.isna(x) for x in v):
+            fig.add_scatter(x=[r for r, x in zip(rot, v) if pd.isna(x)], y=[topo * .06] * sum(pd.isna(x) for x in v), row=r_, col=c_,
+                            mode="text", text="NA", textfont=dict(size=10, color=CINZA), showlegend=False, hoverinfo="skip")
+        if not all(pd.isna(rec)):
+            fig.add_scatter(x=rot, y=rec, row=r_, col=c_, mode="markers", showlegend=(k == 0), name="Recall (banco móvel terminado no mês)",
+                            marker=dict(symbol="diamond", size=7, color=TINTA, line=dict(color=CARTAO, width=1)),
+                            hovertemplate=f"<b>{NOME.get(e, e)}</b> · banco terminado em %{{x}}<br>recall: %{{y:,.0f}} OPM<extra></extra>")
+        fig.update_yaxes(range=[0, topo], showticklabels=False, showgrid=False, zeroline=False, row=r_, col=c_)
+        fig.update_xaxes(tickfont=dict(size=9, color=CINZA), showgrid=False, row=r_, col=c_)
+    layout(fig, 240 * nlin + 30, legenda=False).update_layout(bargap=.24, margin=dict(l=4, r=4, t=58, b=6), showlegend=False)
+    for a in fig.layout.annotations:
+        a.update(font=dict(size=11.5, color=TINTA), yshift=4)
+    st.session_state["_card_titulo"] = f"Flashview mensal · {_rot_mes(meses[0])} a {_rot_mes(meses[-1])}"   # título no PDF
+    with caixa:
+        st.plotly_chart(fig, config=CFG, key="v_flashview")
+        st.markdown(f'<div class="vs">posição = ranking do flashview em {_rot_mes(ult_m)} · ◆ recall do banco móvel que '
+                    f'termina no mês (oficial) · barra hachurada = amostra pequena (#) · NA = sem dado no mês · o mensal oscila mais '
+                    f'que o trimestre, compare com cuidado' + (" · <b>dados fictícios</b>" if MODO_DEMO and not os.path.exists(ARQ_FV) else "")
+                    + "</div>", unsafe_allow_html=True)
+
+
 def pagina1():
     padrao = [e for e in ["GFM", "Bahia FM", "Piatã FM", "Itapoan FM"] if e in TODAS]
     if len(padrao) < 4:          # sem as concorrentes de sempre (ex.: dados de demonstração): as duas maiores entram no lugar
@@ -2024,6 +2175,9 @@ def pagina1():
                                   _fmt_d(r.opm - antes.get(r.emissora, np.nan)), _fmt_d(r.opm - ano_ant.get(r.emissora, np.nan))]
                                  for pos, r in rk2.head(12).iterrows()],
                                 sub="todas as emissoras medidas · Δ = diferença de OPM# vs banco anterior e vs mesmo banco do ano anterior")
+
+    if mostra("flashview"):
+        cartao_flashview(ems)
 
     # ---- linha 3: curva do ano | mapa de calor (emissora em foco)
     if mostra("curva") or mostra("calor") or mostra("comparativo"):
@@ -2676,6 +2830,7 @@ def _grava_parametros(par, msg="Atualiza parâmetros pelo painel"):
 
 
 def _recarrega(msg):
+    _usa("envio", str(msg)[:120])
     shutil.rmtree(M.PASTA_CACHE, ignore_errors=True)          # validações refeitas com os dados novos
     st.cache_data.clear()
     st.session_state["msg_ok"] = msg
@@ -2687,11 +2842,17 @@ def _recarrega(msg):
            detalhe=lambda nova, descricao, excluidos=None, *a, **k: dict(
                acao="bancos.excluir_ou_restaurar" if excluidos is not None and banco.ativo() and not MODO_DEMO else "audiencia.upload",
                recurso_rotulo=descricao))
-def salvar_base(nova, descricao, excluidos=None):
+def salvar_base(nova, descricao, excluidos=None, audiencia=False):
     """Grava a base (todas as colunas: OPM#, share, alcance, tempo médio, amostra e origem) e guarda a versão anterior,
     `excluidos` (se dado) substitui a lista de bancos excluídos. No banco de dados, a audiência é da aplicação de carga
     da TI: o painel grava só a lista de excluídos e a descrição (parâmetros)."""
     if banco.ativo() and not MODO_DEMO:
+        if audiencia:                     # envio pela tela: os bancos (emissora + fim) vão para a tabela radio_audiencia
+            try:
+                banco.gravar("radio_audiencia", nova.reindex(columns=M.COLUNAS))
+            except Exception as ex:
+                st.session_state["msg_erro"] = f"Não consegui gravar a audiência no banco de dados ({ex.__class__.__name__})."
+                return False
         par = dict(PAR)
         par["dados"] = {"descricao": descricao, "atualizado_em": datetime.now().strftime("%d/%m/%Y %H:%M")}
         if excluidos is not None:
@@ -2753,6 +2914,107 @@ def _grava_demograficos(ups):
         return f"{len(novo)} valores demográficos carregados só nesta sessão (demonstração)"
     n = banco.gravar("radio_demografico", novo)
     return f"{n} valores demográficos gravados no banco de dados"
+
+
+def _envio_audiencia(tem_senha=False):
+    """Cartão 1: envio das planilhas do EasyMedia (audiência). Com o banco ligado, grava na tabela radio_audiencia;
+    na demonstração, na base local. Mesmas checagens, permissão e auditoria nos dois casos."""
+    with cartao("1 · Enviar dados novos do EasyMedia",
+                "Histórico (.xlsx com uma aba por ano), ranking de concorrência (.xlsx) ou CSV do EasyMedia. Pode ser só o período novo: o painel junta com a base.", nota=True):
+        ups = st.file_uploader("Arquivos", type=["xlsx", "csv"], accept_multiple_files=True,
+                               key=f"up_{st.session_state.get('up_nonce', 0)}", label_visibility="collapsed")
+        if not ups:
+            st.markdown('<div class="vs">Formatos aceitos: <b>histórico</b> (coluna A = emissora, B = período <i>SAL - JUN/2026 A AGO/2026</i>, '
+                        'C = OPM#) e <b>ranking de concorrência</b> (uma linha de períodos, abaixo OPM# / SHT% / ALCM# / TMED# e uma linha por '
+                        'emissora). Valores com # são marcados como amostra pequena.</div>', unsafe_allow_html=True)
+        else:
+            lidos, demos = [], []
+            for u in ups:
+                if u.name.lower().endswith(".xlsx") and _eh_demografico_upload(u):
+                    demos.append(u)
+                    continue
+                try:
+                    d = M.ler_arquivo(u, u.name)
+                except Exception as ex:
+                    st.error(f"Não consegui ler {u.name}: {ex}")
+                    continue
+                lidos.append(d)
+                st.markdown(f'<div class="vs">📄 <b>{u.name}</b>: {len(d)} linhas reconhecidas'
+                            + (f' · {", ".join(NOME.get(x, x) for x in d["emissora"].unique())} · '
+                               f'{rot_movel(d["fim"].min())} → {rot_movel(d["fim"].max())}' if len(d) else "") + "</div>",
+                            unsafe_allow_html=True)
+            if demos:
+                _aplica_demograficos(demos, tem_senha)
+            novo = pd.concat(lidos, ignore_index=True).drop_duplicates(["emissora", "fim"], keep="last") if lidos else pd.DataFrame()
+            if novo.empty and demos:
+                pass
+            elif novo.empty:
+                st.error("Nenhuma linha no formato do EasyMedia foi encontrada nos arquivos enviados.")
+            else:
+                modo = st.radio("Como aplicar", ["Juntar com a base atual (recomendado)", "Substituir a base inteira"],
+                                horizontal=True, key="up_modo")
+                juntar = modo.startswith("Juntar")
+                n, a = M.mesclar(MOVEL, novo)[1:]          # o que muda no que o painel mostra
+                m = M.mesclar(BASE, novo)[0] if juntar else novo.copy()   # o que se grava (inclui os excluídos)
+                sai = len(MOVEL) - len(m.merge(MOVEL[["emissora", "fim"]], on=["emissora", "fim"])) if not juntar else 0
+                kk = [("Períodos novos", br(len(n)), ", ".join(sorted({rot_movel(x) for x in n["fim"]}))[:60] or "nenhum", VERDE if len(n) else CINZA),
+                      ("Valores alterados", br(len(a)), "o arquivo novo prevalece", AMARELO if len(a) else CINZA)]
+                if not juntar:
+                    kk.append(("Removidos", br(sai), "períodos que não estão no arquivo", VERMELHO if sai else CINZA))
+                kpis(kk)
+                # checagens
+                avisos = []
+                for e in [x for x in m["emissora"].unique() if x in EMISSORAS]:
+                    s = m[m["emissora"] == e].set_index("fim")["opm"].sort_index()
+                    meses = pd.date_range(s.index.min(), s.index.max(), freq="MS")
+                    falta = [rot_movel(x) for x in meses if x not in s.index and x != pd.Timestamp("2016-09-01")]
+                    if falta:
+                        avisos.append(f"{NOME.get(e, e)}: faltam {', '.join(falta[:6])}{'…' if len(falta) > 6 else ''}")
+                    ss = s[s.index.isin(n["fim"][n["emissora"] == e])] if len(n) else s.iloc[:0]
+                    for t, v in ss.items():
+                        ant = s.get(t - pd.DateOffset(months=1))
+                        if ant and abs(v / ant - 1) > .15:
+                            avisos.append(f"{NOME.get(e, e)} {rot_movel(t)}: salto de {pct(v / ant - 1, 1, True)} sobre o banco anterior ({rot_movel(t - pd.DateOffset(months=1))}) — confira")
+                if len(n) and n["emissora"].isin(EMISSORAS).any() and n.loc[n["emissora"].isin(EMISSORAS), "emissora"].nunique() < len(EMISSORAS):
+                    avisos.append("O arquivo só traz períodos novos de uma emissora.")
+                for av in avisos:
+                    st.markdown(f'<div class="aviso">⚠️ {av}</div>', unsafe_allow_html=True)
+                criticos, alertas = valida_envio(lidos, [u.name for u in ups])
+                if not criticos and not alertas:
+                    st.markdown('<div class="vs" style="color:#0a7a0a">✅ Validação: nenhum problema encontrado nos arquivos.</div>',
+                                unsafe_allow_html=True)
+                for c_ in criticos:
+                    st.markdown(f'<div class="aviso" style="border-color:#e8a29b; background:#fdecea">⛔ {c_}</div>', unsafe_allow_html=True)
+                for a_ in alertas:
+                    st.markdown(f'<div class="aviso">⚠️ {a_}</div>', unsafe_allow_html=True)
+                confirma = (not criticos) or st.checkbox("Revisei os problemas acima e quero aplicar mesmo assim", key="up_conf")
+                if len(n) or len(a):
+                    tab = pd.concat([n.assign(opm_antes=np.nan, tipo="novo"), a.assign(tipo="alterado")], ignore_index=True)
+                    tab = pd.DataFrame({"Emissora": tab["emissora"].map(lambda x: NOME.get(x, x)), "Período": tab["fim"].map(rot_movel),
+                                        "Antes": tab["opm_antes"].map(lambda v: "" if pd.isna(v) else br(v)),
+                                        "Agora": tab["opm"].map(br), "": tab["tipo"]})
+                    st.dataframe(tab, hide_index=True, width="stretch", height=min(40 + 35 * len(tab), 320))
+                pode = (len(n) or len(a) or not juntar) and confirma
+                if st.button("Aplicar atualização", type="primary", disabled=not pode, key="bt_up"):
+                    if not _permissao_ok("pw_up"):
+                        st.error("Seu perfil permite apenas consulta.")
+                    else:
+                        excl = set(PAR.get("excluidos", []))
+                        if juntar:   # o que foi reenviado volta a valer, mesmo que o banco tivesse sido excluído
+                            excl -= {chave_banco(f, e) for f, e in zip(novo["fim"], novo["emissora"])}
+                            excl -= {chave_banco(f) for f in novo["fim"]}
+                        else:        # substituir: o que não está no arquivo sai (inclusive o que vem das planilhas de dados/)
+                            ficam = {chave_banco(f, e) for f, e in zip(novo["fim"], novo["emissora"])}
+                            excl = (excl - ficam - {chave_banco(f) for f in novo["fim"]}) | \
+                                   ({chave_banco(f, e) for f, e in zip(MOVEL["fim"], MOVEL["emissora"])} - ficam)
+                        if salvar_base(m, f"upload: {', '.join(u.name for u in ups)}", excl, audiencia=True) is not False:
+                            _recarrega(f"Base atualizada: {len(n)} períodos novos e {len(a)} valores alterados. "
+                                       "As projeções e validações foram refeitas com os dados novos.")
+                if not (len(n) or len(a) or not juntar):
+                    st.markdown('<div class="vs">Nada para atualizar: a base já tem esses valores.</div>', unsafe_allow_html=True)
+                elif not confirma:
+                    st.markdown('<div class="vs">Para aplicar, marque a confirmação acima depois de revisar os problemas.</div>',
+                                unsafe_allow_html=True)
 
 
 def _aplica_demograficos(ups, tem_senha=False):
@@ -2954,6 +3216,45 @@ def valida_envio(lidos, nomes_arq):
     return criticos, alertas
 
 
+def _envio_flashview():
+    with cartao("Flashview mensal (uso interno)",
+                "a exportação \"Radio Flashview\" do EasyMedia como vem: uma linha por emissora e uma coluna por mês (SAL - JAN/2026…). "
+                "Pode mandar só os meses novos: o envio prevalece sobre o que já existe."):
+        if FV is None:
+            st.warning("O arquivo **flashview.py** não está no painel: suba-o junto do streamlit_app.py.")
+            return
+        if banco.ativo() and not MODO_DEMO:
+            st.info("No banco de dados, o flashview será gravado na tabela radio_flashview (próxima etapa).")
+            return
+        c = st.columns([3, 1])
+        up = c[0].file_uploader("Planilha do flashview (.xlsx)", type=["xlsx"], key=f"up_fv_{st.session_state.get('up_nonce', 0)}")
+        c[1].download_button("⬇️ Planilha modelo", FV.modelo_xlsx(), "modelo_flashview_radio.xlsx", key="dl_fv_modelo")
+        if up is None:
+            st.markdown(f'<div class="vs">Hoje no painel: {FVD["emissora"].nunique() if len(FVD) else 0} emissoras e totais · '
+                        + (f'{_rot_mes(FVD["mes"].min())} a {_rot_mes(FVD["mes"].max())}' if len(FVD) else "nenhum mês")
+                        + (" · fictícios" if MODO_DEMO and not os.path.exists(ARQ_FV) else "") + "</div>", unsafe_allow_html=True)
+            return
+        try:
+            novo = FV.ler(up, origem=up.name)
+        except Exception as ex:
+            st.error(f"Não consegui ler a planilha: {ex}")
+            return
+        st.markdown(f'<div class="vs">{novo["emissora"].nunique()} emissoras e totais · {_rot_mes(novo["mes"].min())} a '
+                    f'{_rot_mes(novo["mes"].max())} · {int(novo["amostra_baixa"].sum())} valores com amostra pequena (#)</div>',
+                    unsafe_allow_html=True)
+        if st.button("Salvar flashview", key="bt_fv", type="primary"):
+            if not _permissao_ok("pw_fv"):
+                st.error("Seu perfil permite apenas consulta.")
+                return
+            base = pd.read_csv(ARQ_FV, parse_dates=["mes"]) if os.path.exists(ARQ_FV) else None
+            junta, n_novo, n_sub = FV.mesclar(base, novo)
+            os.makedirs("dados", exist_ok=True)
+            junta.to_csv(ARQ_FV, index=False)
+            st.cache_data.clear()
+            registra("radio.flashview", recurso_tipo="flashview", detalhe=f"{up.name}: {n_novo} novos, {n_sub} substituídos")
+            _recarrega(f"Flashview salvo: {n_novo} valores novos e {n_sub} substituídos.")
+
+
 def pagina_atualizar():
     if st.session_state.get("msg_ok"):
         st.success(st.session_state.pop("msg_ok"))
@@ -2989,9 +3290,9 @@ def pagina_atualizar():
                    else "as alterações feitas aqui ficam registradas na auditoria."))
 
     if banco.ativo() and not MODO_DEMO:
-        st.info("**Dados vindos do banco de dados da empresa.** A audiência é carregada pela aplicação de carga da TI. "
-                "Aqui ficam o envio das planilhas demográficas e os ajustes do painel: bancos excluídos, números oficiais "
-                "e previsão do BI. Tudo é gravado no banco.")
+        st.info("**Dados vindos do banco de dados da empresa.** Os envios abaixo (audiência e demográfico) e os ajustes do "
+                "painel (bancos excluídos, números oficiais e previsão do BI) são gravados no banco e ficam na auditoria.")
+        _envio_audiencia(tem_senha)
         st.download_button("⬇️ Baixar a base atual (CSV)", MOVEL.to_csv(sep=";", decimal=",", index=False).encode("utf-8-sig"),
                            "audiencia_radio_base.csv", "text/csv", key="dl_base_banco")
         with cartao("Enviar zonas e perfil (demográfico)",
@@ -3004,102 +3305,7 @@ def pagina_atualizar():
     else:
         l = st.columns([1.35, 1])
         with l[0]:
-            with cartao("1 · Enviar dados novos do EasyMedia",
-                        "Histórico (.xlsx com uma aba por ano), ranking de concorrência (.xlsx) ou CSV do EasyMedia. Pode ser só o período novo: o painel junta com a base.", nota=True):
-                ups = st.file_uploader("Arquivos", type=["xlsx", "csv"], accept_multiple_files=True,
-                                       key=f"up_{st.session_state.get('up_nonce', 0)}", label_visibility="collapsed")
-                if not ups:
-                    st.markdown('<div class="vs">Formatos aceitos: <b>histórico</b> (coluna A = emissora, B = período <i>SAL - JUN/2026 A AGO/2026</i>, '
-                                'C = OPM#) e <b>ranking de concorrência</b> (uma linha de períodos, abaixo OPM# / SHT% / ALCM# / TMED# e uma linha por '
-                                'emissora). Valores com # são marcados como amostra pequena.</div>', unsafe_allow_html=True)
-                else:
-                    lidos, demos = [], []
-                    for u in ups:
-                        if u.name.lower().endswith(".xlsx") and _eh_demografico_upload(u):
-                            demos.append(u)
-                            continue
-                        try:
-                            d = M.ler_arquivo(u, u.name)
-                        except Exception as ex:
-                            st.error(f"Não consegui ler {u.name}: {ex}")
-                            continue
-                        lidos.append(d)
-                        st.markdown(f'<div class="vs">📄 <b>{u.name}</b>: {len(d)} linhas reconhecidas'
-                                    + (f' · {", ".join(NOME.get(x, x) for x in d["emissora"].unique())} · '
-                                       f'{rot_movel(d["fim"].min())} → {rot_movel(d["fim"].max())}' if len(d) else "") + "</div>",
-                                    unsafe_allow_html=True)
-                    if demos:
-                        _aplica_demograficos(demos, tem_senha)
-                    novo = pd.concat(lidos, ignore_index=True).drop_duplicates(["emissora", "fim"], keep="last") if lidos else pd.DataFrame()
-                    if novo.empty and demos:
-                        pass
-                    elif novo.empty:
-                        st.error("Nenhuma linha no formato do EasyMedia foi encontrada nos arquivos enviados.")
-                    else:
-                        modo = st.radio("Como aplicar", ["Juntar com a base atual (recomendado)", "Substituir a base inteira"],
-                                        horizontal=True, key="up_modo")
-                        juntar = modo.startswith("Juntar")
-                        n, a = M.mesclar(MOVEL, novo)[1:]          # o que muda no que o painel mostra
-                        m = M.mesclar(BASE, novo)[0] if juntar else novo.copy()   # o que se grava (inclui os excluídos)
-                        sai = len(MOVEL) - len(m.merge(MOVEL[["emissora", "fim"]], on=["emissora", "fim"])) if not juntar else 0
-                        kk = [("Períodos novos", br(len(n)), ", ".join(sorted({rot_movel(x) for x in n["fim"]}))[:60] or "nenhum", VERDE if len(n) else CINZA),
-                              ("Valores alterados", br(len(a)), "o arquivo novo prevalece", AMARELO if len(a) else CINZA)]
-                        if not juntar:
-                            kk.append(("Removidos", br(sai), "períodos que não estão no arquivo", VERMELHO if sai else CINZA))
-                        kpis(kk)
-                        # checagens
-                        avisos = []
-                        for e in [x for x in m["emissora"].unique() if x in EMISSORAS]:
-                            s = m[m["emissora"] == e].set_index("fim")["opm"].sort_index()
-                            meses = pd.date_range(s.index.min(), s.index.max(), freq="MS")
-                            falta = [rot_movel(x) for x in meses if x not in s.index and x != pd.Timestamp("2016-09-01")]
-                            if falta:
-                                avisos.append(f"{NOME.get(e, e)}: faltam {', '.join(falta[:6])}{'…' if len(falta) > 6 else ''}")
-                            ss = s[s.index.isin(n["fim"][n["emissora"] == e])] if len(n) else s.iloc[:0]
-                            for t, v in ss.items():
-                                ant = s.get(t - pd.DateOffset(months=1))
-                                if ant and abs(v / ant - 1) > .15:
-                                    avisos.append(f"{NOME.get(e, e)} {rot_movel(t)}: salto de {pct(v / ant - 1, 1, True)} sobre o banco anterior ({rot_movel(t - pd.DateOffset(months=1))}) — confira")
-                        if len(n) and n["emissora"].isin(EMISSORAS).any() and n.loc[n["emissora"].isin(EMISSORAS), "emissora"].nunique() < len(EMISSORAS):
-                            avisos.append("O arquivo só traz períodos novos de uma emissora.")
-                        for av in avisos:
-                            st.markdown(f'<div class="aviso">⚠️ {av}</div>', unsafe_allow_html=True)
-                        criticos, alertas = valida_envio(lidos, [u.name for u in ups])
-                        if not criticos and not alertas:
-                            st.markdown('<div class="vs" style="color:#0a7a0a">✅ Validação: nenhum problema encontrado nos arquivos.</div>',
-                                        unsafe_allow_html=True)
-                        for c_ in criticos:
-                            st.markdown(f'<div class="aviso" style="border-color:#e8a29b; background:#fdecea">⛔ {c_}</div>', unsafe_allow_html=True)
-                        for a_ in alertas:
-                            st.markdown(f'<div class="aviso">⚠️ {a_}</div>', unsafe_allow_html=True)
-                        confirma = (not criticos) or st.checkbox("Revisei os problemas acima e quero aplicar mesmo assim", key="up_conf")
-                        if len(n) or len(a):
-                            tab = pd.concat([n.assign(opm_antes=np.nan, tipo="novo"), a.assign(tipo="alterado")], ignore_index=True)
-                            tab = pd.DataFrame({"Emissora": tab["emissora"].map(lambda x: NOME.get(x, x)), "Período": tab["fim"].map(rot_movel),
-                                                "Antes": tab["opm_antes"].map(lambda v: "" if pd.isna(v) else br(v)),
-                                                "Agora": tab["opm"].map(br), "": tab["tipo"]})
-                            st.dataframe(tab, hide_index=True, width="stretch", height=min(40 + 35 * len(tab), 320))
-                        pode = (len(n) or len(a) or not juntar) and confirma
-                        if st.button("Aplicar atualização", type="primary", disabled=not pode, key="bt_up"):
-                            if not _permissao_ok("pw_up"):
-                                st.error("Seu perfil permite apenas consulta.")
-                            else:
-                                excl = set(PAR.get("excluidos", []))
-                                if juntar:   # o que foi reenviado volta a valer, mesmo que o banco tivesse sido excluído
-                                    excl -= {chave_banco(f, e) for f, e in zip(novo["fim"], novo["emissora"])}
-                                    excl -= {chave_banco(f) for f in novo["fim"]}
-                                else:        # substituir: o que não está no arquivo sai (inclusive o que vem das planilhas de dados/)
-                                    ficam = {chave_banco(f, e) for f, e in zip(novo["fim"], novo["emissora"])}
-                                    excl = (excl - ficam - {chave_banco(f) for f in novo["fim"]}) | \
-                                           ({chave_banco(f, e) for f, e in zip(MOVEL["fim"], MOVEL["emissora"])} - ficam)
-                                salvar_base(m, f"upload: {', '.join(u.name for u in ups)}", excl)
-                                _recarrega(f"Base atualizada: {len(n)} períodos novos e {len(a)} valores alterados. "
-                                           "As projeções e validações foram refeitas com os dados novos.")
-                        if not (len(n) or len(a) or not juntar):
-                            st.markdown('<div class="vs">Nada para atualizar: a base já tem esses valores.</div>', unsafe_allow_html=True)
-                        elif not confirma:
-                            st.markdown('<div class="vs">Para aplicar, marque a confirmação acima depois de revisar os problemas.</div>',
-                                        unsafe_allow_html=True)
+            _envio_audiencia(tem_senha)
         with l[1]:
             with cartao("Versões anteriores", "Cada atualização guarda uma cópia da base anterior", nota=True):
                 bks = sorted(glob.glob(os.path.join("backups", "radio_movel_*.csv")), reverse=True)
@@ -3118,6 +3324,7 @@ def pagina_atualizar():
                                    "audiencia_radio_base.csv", "text/csv", key="dl_base")
 
     gerenciar_bancos(tem_senha)
+    _envio_flashview()
 
     with cartao("2 · Números oficiais e previsão do BI",
                 "Edite e salve. Os oficiais entram no fator de conversão do fechamento; use chaves como 2026, 1S26 e 2S26.", nota=True):
@@ -3220,12 +3427,32 @@ def janela_pdf():
                       unsafe_allow_html=True)
 
 
+if st.session_state.get("_abrir_pdf"):
+    _usa("pdf")
 if st.session_state.pop("_abrir_pdf", False):
     st.session_state.pop("_pdf_bytes", None)
     janela_pdf()
 
-VERSAO_PAINEL = "03/11/2026 · Labs (login corporativo, banco de dados)"
+VERSAO_PAINEL = "02/12/2026 · flashview mensal na Visão geral (demonstração)"
 _rodape = st.container(key="notas")
+with _rodape, st.expander("❓ Como usar este painel"):
+    st.markdown("""**O que cada aba responde**
+- **Visão geral:** OPM#, share, alcance e tempo médio da Bahia FM, da GFM e das concorrentes no último banco (trimestre móvel), com o ranking, a evolução e o histórico.
+- **Projeções e cenários:** como a Bahia FM e a GFM devem fechar o ano, a chance de ficar acima da previsão do BI e cenários manuais.
+- **Demográfico:** zonas de Salvador e perfil (classe, idade, sexo) de cada emissora, comparando bancos.
+
+**Botões úteis**
+- **📄 Exportar PDF:** monta o relatório com os gráficos escolhidos.
+- **💬 PIPECO** (seta na borda esquerda): pergunte do seu jeito, por exemplo *"como está a GFM?"*, *"em que zonas a Bahia FM cresceu?"*.
+- **⤢** nos gráficos que têm detalhe: abre a versão ampliada.
+
+**Atualizar os dados** (⚙ Atualizar dados; só para quem tem a permissão "atualizar")
+- **1 · Dados novos do EasyMedia:** a exportação de audiência como vem (ranking ou painel de audiência). O painel usa a faixa **05-05**; pode mandar só o banco novo.
+- **Demográfico:** as planilhas de zonas e de perfil do EasyMedia.
+- **Flashview mensal:** a exportação "Radio Flashview" do EasyMedia (uso interno), como vem.
+- **Ajustes:** números oficiais, previsão do BI e bancos excluídos.
+
+**Se algo parecer errado:** um aviso no topo ou um erro numa aba indicam um arquivo desatualizado no servidor. Avise a Pesquisa e Inteligência.""")
 with _rodape, st.expander("🧩 Visualizações da tela inicial"):
     st.markdown('<div class="vs">Marque o que deve aparecer na Visão geral. As padrão já vêm marcadas; para tirar uma '
                 'visualização, basta desmarcar. A escolha fica no link da página.</div>', unsafe_allow_html=True)
@@ -3261,6 +3488,10 @@ Grande Salvador. Planilha *Histórico Audiência Rádio 2016 a 2026* (GFM e Bahi
 **Atenção à faixa horária:** o painel usa **05h–05h** (dia inteiro). Os slides de análise trimestral usam **05h–00h**, por isso os números
 não batem com os do slide (ex.: GFM jun–ago/26 = 27.119 aqui e 32.985 no slide). As cores das emissoras seguem o slide.
 Valores com **#** no EasyMedia têm amostra pequena e aparecem hachurados nas barras.
+
+**Flashview mensal (uso interno):** OPM# de um único mês, na mesma faixa 05h–05h. É um dado de acompanhamento interno, mais
+instável que o recall trimestral (a amostra de um mês é menor): serve para ver o movimento de cada mês, mas o número oficial continua
+sendo o banco. No cartão, o losango ◆ marca o recall do banco móvel que termina naquele mês, para comparar os dois.
 
 #### Como ler
 - **Trimestre móvel:** cada valor do EasyMedia cobre 3 meses (jan–mar, fev–abr, mar–mai…). Dois valores vizinhos têm 2 meses em comum,
@@ -3482,6 +3713,7 @@ def _chat_fonte():
 
 
 def _chat_responde(txt):
+    _usa("pipeco", txt)
     msgs = _chat_msgs()
     usadas = st.session_state.get("chat_usadas", 0)
     if CHAT_CHAVE and usadas < CHAT_LIMITE:
@@ -3547,7 +3779,10 @@ def assistente():
             msgs.append(_chat_responde(pendente))
             del msgs[1:-40]               # guarda só as últimas mensagens da sessão
             st.session_state["chat_pendente"] = None
-            st.rerun(scope="fragment")
+            try:
+                st.rerun(scope="fragment")            # atualiza só o quadro do chat
+            except StreamlitAPIException:            # a resposta chegou durante uma recarga do painel inteiro
+                st.rerun()
 
 
 assistente()
