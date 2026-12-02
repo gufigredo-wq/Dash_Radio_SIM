@@ -64,6 +64,46 @@ GRADE = {
 }
 
 
+# idade (% por faixa, como vêm nas planilhas de cada emissora) e % de homens. A planilha da Bahia FM não traz sexo:
+# na demonstração ele é inventado.
+FAIXAS_IDADE = {"Bahia FM": ["15–19", "20–29", "30–39", "40–49", "50–59", "60–69", "70+"],
+                "GFM": ["15–24", "25–39", "40–49", "50–59", "60–69", "70+"]}
+IDADE = {
+    "Bahia FM": {
+        ("Minha Fé", "05h–06h"): [4, 22, 40, 16, 7, 9, 1], ("Manhã Total", "06h–07h"): [7, 39, 30, 10, 9, 3, 2],
+        ("Manhã Total", "08h–09h"): [5, 29, 27, 13, 16, 7, 4], ("Resenha das 7", "07h–08h"): [5, 28, 38, 14, 10, 2, 2],
+        ("Ligação 88", "09h–12h"): [5, 31, 27, 12, 17, 7, 1], ("Fuzuê", "12h–13h"): [9, 30, 33, 9, 13, 5, 0],
+        ("Sucessos BAFM", "13h–15h"): [8, 29, 36, 9, 13, 4, 0], ("Tarde Legal", "15h–18h"): [5, 34, 28, 13, 13, 5, 1],
+        ("Boa Noite Bahia", "18h–19h"): [5, 37, 29, 16, 7, 3, 2], ("Nosso Babá", "19h–20h"): [5, 32, 33, 20, 5, 3, 2],
+        ("Toque Coração", "21h–00h"): [1, 41, 27, 18, 13, 0, 0], ("Batidão", "21h–00h"): [8, 28, 33, 16, 7, 9, 0],
+        ("O Poder da Minha Fé", "05h–06h"): [29, 17, 0, 18, 36, 0, 0], ("Estação BAFM", "06h–09h"): [7, 37, 23, 18, 14, 1, 0],
+        ("Arerê", "09h–12h"): [6, 32, 23, 16, 13, 6, 4], ("Arerê", "14h–18h"): [3, 34, 17, 19, 19, 8, 0],
+        ("Arerê Retrô", "12h–14h"): [1, 25, 24, 13, 24, 11, 3], ("Atitude", "18h–19h"): [4, 43, 22, 19, 12, 0, 0],
+        ("Especial BAFM", "18h–19h"): [7, 69, 19, 5, 0, 0, 0], ("Ligadão", "19h–21h"): [7, 52, 16, 14, 8, 5, 0],
+        ("Di Noitinha", "19h–21h"): [9, 59, 28, 5, 0, 0, 0], ("Clube da Madrugada", "00h–05h"): [13, 33, 24, 30, 0, 0, 0],
+        ("Clube da Madrugada", "00h–06h"): [1, 33, 38, 14, 3, 2, 10],
+    },
+    "GFM": {
+        ("Madrugada GFM", "02h–06h"): [3, 29, 47, 17, 4, 0], ("Programa das Sete", "07h–09h"): [11, 26, 25, 24, 11, 2],
+        ("60 Minutos", "11h–12h"): [6, 26, 28, 23, 13, 5], ("Toque Brasileiro", "12h–13h"): [7, 20, 29, 27, 13, 4],
+        ("60 Minutos", "16h–17h"): [9, 23, 27, 25, 13, 3], ("Happy Hour", "17h–20h"): [9, 28, 27, 23, 12, 2],
+        ("On Line", "20h–21h"): [4, 37, 34, 20, 5, 0], ("Free Sound", "22h–02h"): [5, 27, 36, 22, 9, 2],
+        ("On Line", "11h–13h"): [5, 24, 30, 17, 12, 12], ("Especial GFM", "21h–22h"): [10, 7, 46, 22, 15, 0],
+        ("Geração GFM", "20h–21h"): [3, 18, 35, 35, 10, 0], ("Free Sound", "21h–02h"): [0, 18, 36, 43, 4, 0],
+    },
+}
+MASC = {"GFM": {("Madrugada GFM", "02h–06h"): 72, ("Programa das Sete", "07h–09h"): 46, ("60 Minutos", "11h–12h"): 44,
+                ("Toque Brasileiro", "12h–13h"): 50, ("60 Minutos", "16h–17h"): 60, ("Happy Hour", "17h–20h"): 54,
+                ("On Line", "20h–21h"): 55, ("Free Sound", "22h–02h"): 56, ("On Line", "11h–13h"): 45,
+                ("Especial GFM", "21h–22h"): 75, ("Geração GFM", "20h–21h"): 54, ("Free Sound", "21h–02h"): 64}}
+
+
+def _embaralha(rng, vals, desvio=3):
+    """Perfil fictício: cada fatia muda alguns pontos e o total volta a 100%."""
+    v = np.clip(np.array(vals, float) + rng.normal(0, desvio, len(vals)) * (np.array(vals) > 0), 0, None)
+    return list(np.round(v / v.sum() * 100, 1)) if v.sum() else list(v)
+
+
 def grupo(dias):
     return "Fim de semana" if str(dias).upper() in FIM_DE_SEMANA else "Semana"
 
@@ -98,7 +138,11 @@ def ficticio(movel, semente=11):
             continue
         for prog, dias, hor, ref, ab, c, de in linhas:
             # força do programa em relação à emissora no dia todo; as concorrentes têm força própria no horário
-            pf.append(dict(emissora_dona=dona, programa=prog, dias=dias, horario=hor, AB=ab, C=c, DE=de))
+            ab_, c_, de_ = _embaralha(rng, [ab, c, de])
+            idade = _embaralha(rng, IDADE.get(dona, {}).get((prog, hor)) or [100 / len(FAIXAS_IDADE[dona])] * len(FAIXAS_IDADE[dona]), 2)
+            masc = float(np.clip(MASC.get(dona, {}).get((prog, hor), rng.normal(46, 6)) + rng.normal(0, 3), 15, 85))
+            pf.append(dict(emissora_dona=dona, programa=prog, dias=dias, horario=hor, AB=ab_, C=c_, DE=de_,
+                           idade=idade, faixas=FAIXAS_IDADE[dona], masc=round(masc, 1)))
             topo = ult.max()
             for e, base in ult.items():
                 # no horário, a emissora da casa fica perto do topo; as outras variam em torno do próprio tamanho
