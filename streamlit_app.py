@@ -30,6 +30,10 @@ try:                                           # registro de uso (a página "Uso
     import painel_uso as uso  # noqa: E402  (nome único: "uso" pode existir no servidor)
 except ImportError:
     uso = None
+try:                                           # programas da Bahia FM e da GFM (aba Programas)
+    import programas as PG  # noqa: E402
+except ImportError:
+    PG = None
 try:                                           # flashview mensal (uso interno): sem o arquivo, o painel segue sem o cartão
     import flashview as FV  # noqa: E402
 except ImportError:
@@ -226,6 +230,34 @@ header[data-testid="stHeader"] {{background:transparent; height:0;}}
 [class*="st-key-card"] [data-testid="stTextInputRootElement"], [class*="st-key-card"] [data-testid="stNumberInputContainer"] {{border:1px solid {BORDA_IN} !important; border-radius:6px; background:{CAMPO} !important;}}
 [class*="st-key-card"] [data-testid="stTextInputRootElement"] input, [class*="st-key-card"] [data-testid="stNumberInputContainer"] input {{background:{CAMPO} !important; color:{TINTA};}}
 [data-testid="stToolbar"], [data-testid="stDecoration"] {{display:none !important;}}
+.pg-grid {{display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:14px; margin:4px 0 14px;}}
+.pg-card {{background:{CARTAO}; border:1px solid {BORDA}; border-radius:12px; padding:14px 16px 12px; position:relative; overflow:hidden;
+    box-shadow:0 1px 2px rgba(0,0,0,.05);}}
+.pg-card::before {{content:""; position:absolute; left:0; right:0; top:0; height:3px; background:var(--c);}}
+.pg-tit {{font-weight:700; font-size:.98rem; color:{TINTA};}}
+.pg-sub {{font-size:.74rem; color:{CINZA}; margin-bottom:8px;}}
+.pg-chips {{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;}}
+.pg-chip {{font-size:.72rem; padding:3px 10px; border-radius:999px; border:1px solid {BORDA}; color:{TINTA2}; white-space:nowrap;}}
+.pg-chip b {{padding:1px 7px; border-radius:999px; margin-left:3px; background:color-mix(in srgb, {CINZA} 16%, transparent); color:{TINTA};}}
+.pg-chip.p1 b {{background:color-mix(in srgb, {SOBE} 18%, transparent); color:{SOBE};}}
+.pg-chip.p4 b {{background:color-mix(in srgb, #eda100 20%, transparent); color:#b07600;}}
+.pg-chip .up {{color:{SOBE}; font-weight:600;}} .pg-chip .down {{color:{DESCE}; font-weight:600;}}
+.pg-h {{font-size:.74rem; font-weight:600; color:{TINTA2}; margin:6px 0 6px;}}
+.pg-rk {{display:grid; grid-template-columns:92px 1fr 54px; gap:5px 8px; align-items:center; font-size:.74rem;}}
+.pg-rk .n {{text-align:right; color:{TINTA2}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}}
+.pg-rk .n.eu {{color:{TINTA}; font-weight:700;}}
+.pg-rk .t {{height:11px; border-radius:6px; background:color-mix(in srgb, {CINZA} 14%, transparent); overflow:hidden;}}
+.pg-rk .t i {{display:block; height:100%; border-radius:6px;}}
+.pg-rk .v {{font-variant-numeric:tabular-nums; color:{TINTA}; font-weight:600; text-align:right;}}
+.pg-rk .gap {{grid-column:1 / -1; text-align:center; color:{CINZA}; font-size:.7rem; line-height:.6;}}
+.pg-fv {{display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; align-items:end; height:92px; margin-top:4px;}}
+.pg-fv div {{display:flex; flex-direction:column; justify-content:flex-end; align-items:center; height:100%;}}
+.pg-fv span {{font-size:.66rem; font-weight:600; color:{TINTA}; font-variant-numeric:tabular-nums; margin-bottom:2px;}}
+.pg-fv i {{display:block; width:100%; border-radius:5px 5px 2px 2px; background:var(--c); min-height:3px;}}
+.pg-fv em {{font-style:normal; font-size:.64rem; color:{CINZA}; margin-top:3px;}}
+.pg-cl {{display:flex; height:9px; border-radius:5px; overflow:hidden; margin-top:4px;}}
+.pg-cl i {{display:block; height:100%;}}
+.pg-cl-l {{display:flex; justify-content:space-between; font-size:.66rem; color:{CINZA}; margin-top:3px;}}
 .rk {{width:100%; border-collapse:collapse; font-size:.8rem; font-variant-numeric:tabular-nums;}}
 .rk th {{text-align:left; font-size:.68rem; text-transform:uppercase; letter-spacing:.5px; color:{TINTA2};
          font-weight:600; padding:4px 6px; border-bottom:1px solid {BORDA};}}
@@ -965,7 +997,7 @@ VIS_PADRAO = {"resumo": "Resumo em frases", "evolucao": "Evolução por período
 VIS_EXTRA = {"share": "Share (SHT%) por banco", "alcance": "Alcance (ALCM#) por banco", "tmed": "Tempo médio de audição (TMED#)",
              "yoy": "Variação vs mesmo banco do ano anterior", "posicao": "Posição no ranking ao longo do tempo",
              "participacao": "Participação entre as emissoras selecionadas", "sazonal": "Sazonalidade por banco (caixas)",
-             "mk": "Tendência estatística (Mann-Kendall)"}
+             "mk": "Tendência estatística (Mann-Kendall)", "top6": "Ranking top 6 em barras (recall)"}
 VIS_TODAS = {**VIS_PADRAO, **VIS_EXTRA}
 if "vis_sel" not in st.session_state:
     _q = st.query_params.get("vis")
@@ -1193,7 +1225,7 @@ if not st.session_state.get("_uso_sessao"):
     if banco.ativo() and not MODO_DEMO and uso is not None and not uso.DESLIGADO:
         uso.criar_tabelas_uma_vez(banco, ["painel_uso"], 5)     # no máximo 5 s e uma vez por servidor
     _usa("sessao")
-paginas = st.tabs(["Visão geral", "Projeções e cenários", "Demográfico"])
+paginas = st.tabs(["Visão geral", "Programas", "Projeções e cenários", "Demográfico"])
 
 if "nonce" not in st.session_state:
     st.session_state.nonce = 0
@@ -1766,7 +1798,29 @@ def extras_visao(ems, serie, periodos, p0, p1, em_foco):
             fig.update_xaxes(categoryorder="array", categoryarray=[rot_ini(m) for m in range(1, 13)])
             st.plotly_chart(fig, config=CFG, key="v_x_sazonal")
 
-    funcs = {"share": share, "alcance": alcance, "tmed": tmed, "yoy": yoy, "posicao": posicao,
+    def top6():
+        fim = MOVEL["fim"].max() if serie.startswith("Ano") else p1
+        rk = _ranking(fim).head(6)
+        antes = MOVEL[MOVEL["fim"] == fim - pd.DateOffset(months=1)].set_index("emissora")["opm"]
+        with cartao(f"Ranking de audiência · top 6 · {rot_movel(fim)}",
+                    f"OPM# · recall trimestral (dado oficial) · variação vs banco anterior ({rot_movel(fim - pd.DateOffset(months=1))})"):
+            nomes = [NOME.get(e, e) + (" #" if b else "") for e, b in zip(rk["emissora"], rk["amostra_baixa"])]
+            dl = [r.opm - antes.get(r.emissora, np.nan) for _, r in rk.iterrows()]
+            txt = [f"<b>{br(v)}</b>  " + ("" if pd.isna(x) else f"<span style='color:{SOBE if x >= 0 else DESCE}'>{'+' if x >= 0 else ''}{br(x)}</span>")
+                   for v, x in zip(rk["opm"], dl)]
+            fig = go.Figure(go.Bar(y=nomes, x=rk["opm"], orientation="h", marker_color=[COR.get(e, CINZA) for e in rk["emissora"]],
+                                   text=txt, textposition="outside", cliponaxis=False, textfont=dict(size=11, color=TINTA),
+                                   hovertemplate="%{y}: %{x:,.0f} OPM<extra></extra>"))
+            layout(fig, 300).update_layout(bargap=.32, margin=dict(l=6, r=110, t=10, b=6))
+            fig.update_yaxes(autorange="reversed", tickfont=dict(size=12, color=TINTA))
+            fig.update_xaxes(showticklabels=False, showgrid=False, range=[0, rk["opm"].max() * 1.02])
+            for k, e in enumerate(rk["emissora"]):
+                if e in EMISSORAS:
+                    fig.add_shape(type="rect", xref="paper", x0=-.25, x1=1, yref="y", y0=k - .5, y1=k + .5, layer="below",
+                                  line_width=0, fillcolor="rgba(42,120,214,.08)" if not ESCURO else "rgba(90,152,230,.12)")
+            st.plotly_chart(fig, config=CFG, key="v_x_top6")
+
+    funcs = {"share": share, "alcance": alcance, "tmed": tmed, "yoy": yoy, "posicao": posicao, "top6": top6,
              "participacao": participacao, "sazonal": sazonal, "mk": lambda: bloco_tendencia(ems, p0, p1, serie)}
     for k in range(0, len(pedidas), 2):
         par = pedidas[k:k + 2]
@@ -1910,6 +1964,131 @@ def _dupla(a, b, larg=(1.15, 1)):
         c = st.columns(list(larg))
         return c[0], c[1]
     return st.container(), st.container()
+
+
+@st.cache_data(show_spinner=False)
+def carregar_programas(assinatura=None, _movel=None):
+    """Banco: tabelas de programas (próxima etapa). Demonstração: números fictícios a partir da grade das planilhas."""
+    if PG is None:
+        return None, "arquivo programas.py ausente"
+    try:
+        if MODO_DEMO:
+            return PG.ficticio(_movel), None
+        return None, "os programas ainda não estão no banco de dados"
+    except Exception as ex:
+        return None, f"{ex.__class__.__name__}: {str(ex)[:120]}"
+
+
+def _chip_pos(rot, pos, tot):
+    if pos is None:
+        return f'<span class="pg-chip">{rot}: <b>–</b></span>'
+    cl = "p1" if pos == 1 else ("p4" if pos >= 4 else "")
+    return f'<span class="pg-chip {cl}">{rot}: <b>{pos}º de {tot}</b></span>'
+
+
+def pagina_programas():
+    dados, erro = carregar_programas(_assinatura_dados(), MOVEL)
+    if dados is None:
+        st.info(f"A aba Programas ainda não tem dados ({erro}).")
+        return
+    RK, FL, PF = dados
+    donas = [e for e in ["GFM", "Bahia FM"] if e in set(RK["emissora_dona"])]
+    f = st.columns([1.6, 1.8, 1.6, 2])
+    dona = f[0].segmented_control("Emissora", donas, default=donas[0], format_func=NOME.get, key="pg_dona") or donas[0]
+    grupo = f[1].segmented_control("Dias", ["Semana", "Fim de semana"], default="Semana", key="pg_grupo",
+                                   help="Semana: seg a sex, seg a sáb, todos os dias e dom a qui. Fim de semana: sábado, domingo, "
+                                        "sáb e dom, sex e sáb.") or "Semana"
+    ordem = f[2].segmented_control("Ordem", ["Horário", "Audiência"], default="Horário", key="pg_ordem") or "Horário"
+    cor = COR.get(dona, AZUL)
+    g = PG.grade(dona)
+    g = g[g["grupo"] == grupo]
+    fins = sorted(RK["fim"].unique())
+    fim, fim_ant = pd.Timestamp(fins[-1]), (pd.Timestamp(fins[-2]) if len(fins) > 1 else None)
+    meses = sorted(FL["mes"].unique())[-4:]
+    ult_m = pd.Timestamp(meses[-1])
+    chave = ["programa", "dias", "horario"]
+    R = RK[RK["emissora_dona"] == dona]
+    F_ = FL[FL["emissora_dona"] == dona]
+    P_ = PF[PF["emissora_dona"] == dona].set_index(chave)
+    cartoes, resumo = [], []
+    for _, r in g.iterrows():
+        k = (r.programa, r.dias, r.horario)
+        rr = R[(R["programa"] == r.programa) & (R["dias"] == r.dias) & (R["horario"] == r.horario)]
+        atual = rr[rr["fim"] == fim].sort_values("opm", ascending=False).reset_index(drop=True)
+        if atual.empty:
+            continue
+        tot = len(atual)
+        pos = int(atual.index[atual["emissora"] == dona][0]) + 1 if dona in set(atual["emissora"]) else None
+        v = atual.loc[atual["emissora"] == dona, "opm"]
+        v = float(v.iloc[0]) if len(v) else np.nan
+        ant = rr[(rr["fim"] == fim_ant) & (rr["emissora"] == dona)]["opm"] if fim_ant is not None else pd.Series(dtype=float)
+        ant = float(ant.iloc[0]) if len(ant) else np.nan
+        ff = F_[(F_["programa"] == r.programa) & (F_["dias"] == r.dias) & (F_["horario"] == r.horario)]
+        fm = ff[ff["mes"] == ult_m].sort_values("opm", ascending=False).reset_index(drop=True)
+        pos_m = int(fm.index[fm["emissora"] == dona][0]) + 1 if dona in set(fm["emissora"]) else None
+        resumo.append(dict(programa=r.programa, dias=r.dias, horario=r.horario, opm=v, ant=ant, pos=pos, tot=tot, pos_m=pos_m,
+                           ordem=r.ordem))
+        # ranking do horário: top 5 (a emissora da casa entra no fim se ficou de fora)
+        top = atual.head(5)
+        mx = atual["opm"].max()
+        linhas = ""
+        for i, x in top.iterrows():
+            eu = x.emissora == dona
+            linhas += (f'<span class="n{" eu" if eu else ""}">{html_escape(NOME.get(x.emissora, x.emissora))}</span>'
+                       f'<span class="t"><i style="width:{x.opm / mx * 100:.1f}%; background:{COR.get(x.emissora, CINZA)}"></i></span>'
+                       f'<span class="v">{br(x.opm)}</span>')
+        if pos and pos > 5:
+            linhas += (f'<span class="gap">⋯ {pos}º</span><span class="n eu">{html_escape(NOME.get(dona, dona))}</span>'
+                       f'<span class="t"><i style="width:{v / mx * 100:.1f}%; background:{cor}"></i></span><span class="v">{br(v)}</span>')
+        # flashview do programa: últimos 4 meses
+        s_fv = ff[ff["emissora"] == dona].set_index("mes")["opm"]
+        mx_f = max([s_fv.get(m, 0) for m in meses] + [1])
+        barras = "".join(f'<div><span>{br(s_fv.get(m)) if pd.notna(s_fv.get(m)) else "NA"}</span>'
+                         f'<i style="height:{(s_fv.get(m, 0) or 0) / mx_f * 62:.0f}px"></i><em>{_rot_mes(m)}</em></div>' for m in meses)
+        dlt = ""
+        if pd.notna(v) and pd.notna(ant) and ant:
+            dv = v / ant - 1
+            dlt = f'<span class="pg-chip">vs {rot_movel(fim_ant)}: <span class="{"up" if dv >= 0 else "down"}">{"▲" if dv >= 0 else "▼"} {pct(abs(dv), 1)}</span></span>'
+        cl = ""
+        if k in P_.index:
+            pf_ = P_.loc[k]
+            pf_ = pf_.iloc[0] if isinstance(pf_, pd.DataFrame) else pf_
+            cl = (f'<div class="pg-h">Classe social dos ouvintes</div><div class="pg-cl">'
+                  f'<i style="width:{pf_.AB}%; background:{cor}"></i><i style="width:{pf_.C}%; background:color-mix(in srgb, {cor} 55%, {CARTAO})"></i>'
+                  f'<i style="width:{pf_.DE}%; background:color-mix(in srgb, {cor} 25%, {CARTAO})"></i></div>'
+                  f'<div class="pg-cl-l"><span>AB {pf_.AB:.0f}%</span><span>C {pf_.C:.0f}%</span><span>DE {pf_.DE:.0f}%</span></div>')
+        chips = _chip_pos("Oficial " + rot_movel(fim), pos, tot) + _chip_pos("Mês " + _rot_mes(ult_m), pos_m, len(fm)) + dlt
+        dias_txt = PG.ROTULO_DIAS.get(r.dias, r.dias.lower())
+        nome_d = html_escape(NOME.get(dona, dona))
+        cartoes.append((r.ordem, v, f'<div class="pg-card" style="--c:{cor}"><div class="pg-tit">{html_escape(r.programa)}</div>'
+                        f'<div class="pg-sub">{dias_txt} · {r.horario}</div><div class="pg-chips">{chips}</div>'
+                        f'<div class="pg-h">Ranking oficial (recall trimestral) · {rot_movel(fim)}</div><div class="pg-rk">{linhas}</div>'
+                        f'<div class="pg-h">Flashview mensal · {nome_d} · últimos 4 meses</div><div class="pg-fv">{barras}</div>{cl}</div>'))
+    if not cartoes:
+        st.info(f"Nenhum programa de {grupo.lower()} para {NOME.get(dona, dona)}.")
+        return
+    rs = pd.DataFrame(resumo)
+    lider = rs[rs["pos"] == 1]
+    melhor = rs.loc[rs["opm"].idxmax()]
+    sub_ = rs.dropna(subset=["ant"])
+    alta = sub_.loc[(sub_["opm"] / sub_["ant"]).idxmax()] if len(sub_) else None
+    secao(1, f"Programas · {NOME.get(dona, dona)} · {grupo.lower()}", f"recall trimestral {rot_movel(fim)} · flashview até {_rot_mes(ult_m)}")
+    kpis([("Programas", str(len(rs)), f"{grupo.lower()} · {NOME.get(dona, dona)}", cor),
+          ("1º lugar no horário", f"{len(lider)} de {len(rs)}", ", ".join(html_escape(x) for x in lider["programa"].unique()[:3]) or "nenhum", cor),
+          ("Maior audiência", br(melhor.opm), f"{html_escape(melhor.programa)} · {melhor.horario}", cor)]
+         + ([("Maior alta", pct(alta.opm / alta.ant - 1, 1, True), f"{html_escape(alta.programa)} · {alta.horario} · vs {rot_movel(fim_ant)}", cor)]
+            if alta is not None else []))
+    cartoes.sort(key=(lambda c: c[0]) if ordem == "Horário" else (lambda c: -(c[1] if pd.notna(c[1]) else 0)))
+    st.markdown('<div class="pg-grid">' + "".join(c[2] for c in cartoes) + "</div>", unsafe_allow_html=True)
+    registra_tabela("t_programas", f"Programas · {NOME.get(dona, dona)} · {grupo.lower()} · {rot_movel(fim)}",
+                    ["Programa", "Dias", "Horário", "OPM#", "Posição oficial", f"Posição {_rot_mes(ult_m)}"],
+                    [[x.programa, PG.ROTULO_DIAS.get(x.dias, x.dias), x.horario, br(x.opm), f"{x.pos}º de {x.tot}" if x.pos else "–",
+                      f"{x.pos_m}º" if x.pos_m else "–"] for x in rs.sort_values("ordem").itertuples()],
+                    sub="recall trimestral (oficial) e flashview do último mês (uso interno)")
+    st.markdown('<div class="rodape">Ranking oficial = recall trimestral do EasyMedia no horário do programa, entre todas as emissoras '
+                'medidas. Flashview = OPM# mensal no mesmo horário (uso interno, mais instável). Classe social = perfil dos ouvintes '
+                'do programa (AB, C, DE).' + (" <b>Números fictícios</b> (grade baseada nas planilhas de Análise dos Programas)."
+                                                if MODO_DEMO else "") + '</div>', unsafe_allow_html=True)
 
 
 def _rot_mes(m):
@@ -2563,7 +2742,7 @@ def pagina2():
                 'Probabilidades arredondadas a 5 p.p.: leia como ordem de grandeza.</div>', unsafe_allow_html=True)
 
 
-with paginas[1]:
+with paginas[2]:
     st.session_state["_aba_atual"] = "Projeções e cenários"
     pagina2()
 st.session_state["_aba_atual"] = ""
@@ -2820,9 +2999,19 @@ def pagina3():
                 'listadas ficam de fora. # = amostra pequena no EasyMedia (leia com cautela).</div>', unsafe_allow_html=True)
 
 
-with paginas[2]:
+with paginas[3]:
     st.session_state["_aba_atual"] = "Demográfico"
     pagina3()
+st.session_state["_aba_atual"] = ""
+
+with paginas[1]:
+    st.session_state["_aba_atual"] = "Programas"
+    try:
+        pagina_programas()
+    except Exception as _ex:                     # a aba nova nunca derruba o resto do painel
+        if type(_ex).__name__ in ("StopException", "RerunException"):
+            raise
+        st.error(f"A aba **Programas** teve um problema ({_ex.__class__.__name__}: {str(_ex)[:200]}). O restante do painel segue funcionando.")
 st.session_state["_aba_atual"] = ""
 
 
@@ -3443,12 +3632,13 @@ if st.session_state.pop("_abrir_pdf", False):
     st.session_state.pop("_pdf_bytes", None)
     janela_pdf()
 
-VERSAO_PAINEL = "02/12/2026 · flashview mensal na Visão geral (demonstração)"
+VERSAO_PAINEL = "02/12/2026 · flashview mensal, aba Programas e ranking top 6 (demonstração)"
 _rodape = st.container(key="notas")
 with _rodape, st.expander("❓ Como usar este painel"):
     st.markdown("""**O que cada aba responde**
 - **Visão geral:** OPM#, share, alcance e tempo médio da Bahia FM, da GFM e das concorrentes no último banco (trimestre móvel), com o ranking, a evolução e o histórico.
 - **Projeções e cenários:** como a Bahia FM e a GFM devem fechar o ano, a chance de ficar acima da previsão do BI e cenários manuais.
+- **Programas:** cada programa da Bahia FM ou da GFM (semana ou fim de semana): posição no horário, ranking oficial, flashview dos últimos meses e classe social.
 - **Demográfico:** zonas de Salvador e perfil (classe, idade, sexo) de cada emissora, comparando bancos.
 
 **Botões úteis**
